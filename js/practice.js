@@ -4,8 +4,16 @@
   var dataEl = document.getElementById("pt-data");
   if (!app || !dataEl) return;
   var data = JSON.parse(dataEl.textContent);
-  var Q = data.questions;
+  var MOCK = data.mode === "mock";
+  var Q = MOCK ? [] : data.questions;   // mock: the current random draw
   var state, submitted, results;
+  var minutes = MOCK ? data.minutes : 0;
+  var deadline = 0, timerId = null, autoSubmitted = false;
+  // test hook: ?testSeconds=N shortens the mock timer (used by the automated browser tests)
+  if (MOCK) {
+    var ts = Number(new URLSearchParams(location.search).get("testSeconds"));
+    if (ts > 0) minutes = ts / 60;
+  }
 
   function el(tag, attrs, kids) {
     var e = document.createElement(tag);
@@ -34,6 +42,7 @@
   }
 
   function reset() {
+    if (MOCK) { renderStart(); return; }
     submitted = false;
     results = null;
     state = Q.map(function (q) {
@@ -90,7 +99,7 @@
     if (q.type === "sata") head.appendChild(el("span", { class: "pt-tag", text: "Select all that apply" }));
     if (q.type === "order") head.appendChild(el("span", { class: "pt-tag", text: "Ordering" }));
     if (q.src === "textbook") head.appendChild(el("span", { class: "pt-tag tb", text: "Textbook NCLEX" }));
-    if (data.id === "exam1" && q.ch) head.appendChild(el("span", { class: "pt-tag ch", text: "Ch " + q.ch }));
+    if ((data.id === "exam1" || MOCK) && q.ch) head.appendChild(el("span", { class: "pt-tag ch", text: "Ch " + q.ch }));
     li.appendChild(head);
     li.appendChild(el("p", { class: "pt-stem", text: q.stem }));
     if (q.subs && q.subs.length) {
@@ -161,6 +170,14 @@
   function onSubmit() {
     var un = state.filter(function (_, i) { return !answered(i); }).length;
     if (un && !window.confirm(un + " question" + (un === 1 ? " is" : "s are") + " unanswered and will be marked wrong. Submit anyway?")) return;
+    finishSubmit(false);
+  }
+
+  function finishSubmit(auto) {
+    if (submitted) return;
+    stopTimer();
+    autoSubmitted = !!auto;
+    var un = state.filter(function (_, i) { return !answered(i); }).length;
     submitted = true;
     results = Q.map(function (_, i) { return grade(i); });
     var right = results.filter(Boolean).length;
@@ -175,13 +192,15 @@
       el("span", { text: pct + "%" })
     ]));
     var missed = Q.length - right;
+    if (autoSubmitted) sum.appendChild(el("p", { class: "pt-timeup", id: "pt-timeup", text: "⏰ Time is up. Your test was submitted automatically." }));
     sum.appendChild(el("p", { text: right + " correct, " + missed + " missed" + (un ? " (" + un + " unanswered)" : "") + ". Scroll down to review each question and its rationale." }));
+    if (MOCK) sum.appendChild(chapterBreakdown());
     var actions = el("div", { class: "pt-actions" });
     var only = el("label", { class: "pt-toggle" }, [el("input", { type: "checkbox", id: "pt-only" }), el("span", { text: " Show only missed" })]);
     only.querySelector("input").addEventListener("change", function (e) {
       document.getElementById("pt-app").classList.toggle("only-missed", e.target.checked);
     });
-    var retake = el("button", { type: "button", class: "btn secondary", text: "Retake / reset" });
+    var retake = el("button", { type: "button", class: "btn secondary", text: MOCK ? "Retake (new random set)" : "Retake / reset" });
     retake.addEventListener("click", function () {
       document.getElementById("pt-app").classList.remove("only-missed");
       reset();
@@ -190,10 +209,15 @@
     sum.appendChild(actions);
     var bar = document.querySelector(".pt-bar");
     bar.innerHTML = "";
-    var again = el("button", { type: "button", class: "btn secondary", text: "Retake / reset" });
+    var again = el("button", { type: "button", class: "btn secondary", text: MOCK ? "Retake (new random set)" : "Retake / reset" });
     again.addEventListener("click", function () { app.classList.remove("only-missed"); reset(); });
-    bar.appendChild(el("span", { class: "pt-progress", text: "Score: " + right + " / " + Q.length + " (" + pct + "%)" }));
+    bar.appendChild(el("span", { class: "pt-progress" }, [el("span", { class: "pt-scorelbl", text: "Score: " }), el("span", { text: right + " / " + Q.length + " (" + pct + "%)" })]));
     bar.appendChild(again);
+    if (MOCK) {
+      var used = minutes * 60 - Math.max(0, remainingSec());
+      if (autoSubmitted) used = minutes * 60;
+      bar.insertBefore(el("span", { class: "pt-timer done", text: "Time used " + fmtTime(used) }), bar.firstChild);
+    }
     window.scrollTo(0, 0);
     sum.setAttribute("tabindex", "-1"); sum.focus({ preventScroll: true });
   }
@@ -231,11 +255,246 @@
     fb.appendChild(el("p", { class: "pt-why", html: "<strong>Rationale:</strong> " + q.why }));
     if (q.note) fb.appendChild(el("p", { class: "pt-note", html: "<strong>Check the book:</strong> " }, [el("span", { text: q.note })]));
     var meta = [];
-    if (q.chTitle && data.id === "exam1") meta.push("Chapter " + q.ch + ": " + q.chTitle);
+    if (q.chTitle && (data.id === "exam1" || MOCK)) meta.push("Chapter " + q.ch + ": " + q.chTitle);
     if (q.topic) meta.push("Review section: " + q.topic);
     if (meta.length) fb.appendChild(el("p", { class: "pt-meta", text: meta.join(" · ") }));
   }
 
-  window.__pt = { Q: Q, grade: function () { return results; } };
+
+  /* ---------------- Timed mock exam (data.mode === "mock") ---------------- */
+  function rand() {
+    if (window.crypto && window.crypto.getRandomValues) {
+      var a = new Uint32Array(1); window.crypto.getRandomValues(a); return a[0] / 4294967296;
+    }
+    return Math.random();
+  }
+  function shuffle(arr) {
+    var a = arr.slice();
+    for (var i = a.length - 1; i > 0; i--) { var j = Math.floor(rand() * (i + 1)); var t = a[i]; a[i] = a[j]; a[j] = t; }
+    return a;
+  }
+  function clone(o) { return JSON.parse(JSON.stringify(o)); }
+  function fmtTime(sec) {
+    sec = Math.max(0, Math.ceil(sec));
+    var h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;
+    var mm = (h ? String(m).padStart(2, "0") : String(m));
+    return (h ? h + ":" : "") + mm + ":" + String(s).padStart(2, "0");
+  }
+  function fmtDur(min) {
+    if (min < 1) return Math.round(min * 60) + " seconds";
+    if (min === 1) return "1 minute";
+    return (Math.round(min * 100) / 100) + " minutes";
+  }
+
+  function mockAlloc() {
+    var alloc = {};
+    Object.keys(data.plan).forEach(function (k) { alloc[k] = data.plan[k]; });
+    (data.tieGroups || []).forEach(function (g) {
+      shuffle(g.chapters).forEach(function (ch, i) { alloc[String(ch)] = g.takes[i]; });
+    });
+    return alloc;
+  }
+  function typeQuotas(chInfo, take) {
+    var types = ["mc", "sata", "order"].filter(function (t) { return chInfo.types[t] > 0; });
+    var q = largestRemainderJS(types.map(function (t) { return chInfo.types[t]; }), take);
+    var out = {};
+    types.forEach(function (t, i) { out[t] = Math.min(q[i], chInfo.types[t]); });
+    return out;
+  }
+  function largestRemainderJS(weights, total) {
+    var n = weights.length, w = weights.reduce(function (a, b) { return a + b; }, 0);
+    var raw = weights.map(function (x) { return w ? total * x / w : 0; });
+    var out = raw.map(Math.floor);
+    while (out.reduce(function (a, b) { return a + b; }, 0) < total) {
+      var best = -1, bv = -Infinity;
+      for (var j = 0; j < n; j++) { var v = raw[j] - out[j] + rand() * 1e-6; if (v > bv) { bv = v; best = j; } }
+      out[best] += 1;
+    }
+    return out;
+  }
+
+  // The bank has only 4 ordering items out of 461, so a chapter's proportional share of ordering
+  // (about 0.17) would round to 0 almost every time. Balance across the whole mock instead: the number
+  // of ordering items is floor(expected) or ceil(expected), chosen so the average matches the bank's
+  // ordering share (about 0.65 per mock). Swaps stay inside the same chapter, so chapter counts hold.
+  function balanceOrdering(picked) {
+    var poolOrder = data.questions.filter(function (q) { return q.type === "order"; });
+    var expected = data.count * poolOrder.length / data.questions.length;
+    var want = Math.floor(expected) + (rand() < expected - Math.floor(expected) ? 1 : 0);
+    var have = picked.filter(function (q) { return q.type === "order"; }).length;
+    while (have < want) {
+      var avail = poolOrder.filter(function (q) { return picked.indexOf(q) === -1 && picked.some(function (p) { return p.ch === q.ch && p.type === "mc"; }); });
+      if (!avail.length) break;
+      var add = avail[Math.floor(rand() * avail.length)];
+      var mcIdx = picked.map(function (p, i) { return p.ch === add.ch && p.type === "mc" ? i : -1; }).filter(function (i) { return i >= 0; });
+      picked[mcIdx[Math.floor(rand() * mcIdx.length)]] = add;
+      have++;
+    }
+    while (have > want) {
+      var ordIdx = picked.map(function (p, i) { return p.type === "order" ? i : -1; }).filter(function (i) { return i >= 0; });
+      var drop = ordIdx[Math.floor(rand() * ordIdx.length)];
+      var repl = data.questions.filter(function (q) { return q.ch === picked[drop].ch && q.type === "mc" && picked.indexOf(q) === -1; });
+      if (!repl.length) break;
+      picked[drop] = repl[Math.floor(rand() * repl.length)];
+      have--;
+    }
+    return picked;
+  }
+
+  function drawMock() {
+    var alloc = mockAlloc(), picked = [];
+    data.chapters.forEach(function (c) {
+      var take = alloc[String(c.n)] || 0;
+      var quotas = typeQuotas(c, take);
+      var chosen = [];
+      ["mc", "sata", "order"].forEach(function (t) {
+        var items = data.questions.filter(function (q) { return q.ch === c.n && q.type === t; });
+        chosen = chosen.concat(shuffle(items).slice(0, quotas[t] || 0));
+      });
+      if (chosen.length < take) { // safety: fill from the chapter's remaining questions
+        var rest = data.questions.filter(function (q) { return q.ch === c.n && chosen.indexOf(q) === -1; });
+        chosen = chosen.concat(shuffle(rest).slice(0, take - chosen.length));
+      }
+      picked = picked.concat(chosen);
+    });
+    picked = balanceOrdering(picked);
+    return shuffle(picked).map(function (q, i) {
+      var c = clone(q);
+      c.poolN = q.n;
+      c.n = i + 1;
+      if (c.type !== "order") c.options = shuffle(c.options);
+      return c;
+    });
+  }
+
+  function stopTimer() {
+    if (timerId) { clearInterval(timerId); timerId = null; }
+  }
+  function remainingSec() { return (deadline - Date.now()) / 1000; }
+  function tickTimer() {
+    var t = document.getElementById("pt-timer");
+    if (!t || submitted) { stopTimer(); return; }
+    var r = remainingSec();
+    t.textContent = fmtTime(r);
+    t.classList.toggle("warn", r <= 600 && r > 300);
+    t.classList.toggle("danger", r <= 300);
+    if (r <= 0) { stopTimer(); finishSubmit(true); }
+  }
+
+  function renderStart() {
+    stopTimer();
+    submitted = false; results = null; Q = []; autoSubmitted = false;
+    app.classList.remove("only-missed");
+    app.innerHTML = "";
+    var card = el("section", { class: "pt-start", id: "pt-start" });
+    card.appendChild(el("h2", { text: data.label }));
+    var facts = el("ul", { class: "pt-facts" }, [
+      el("li", {}, [el("strong", { text: String(data.count) }), el("span", { text: " questions" })]),
+      el("li", {}, [el("strong", { id: "pt-time-fact", text: fmtDur(minutes) }), el("span", { text: " on the clock" })])
+    ]);
+    card.appendChild(facts);
+    card.appendChild(el("p", { text: "Every start draws a new random set of " + data.count + " questions from the full bank of " + data.questions.length + ", spread across all 13 Exam 1 chapters. When the timer reaches 0:00 the test is submitted automatically." }));
+    var fs = el("fieldset", { class: "pt-timepick" });
+    fs.appendChild(el("legend", { text: "Time limit" }));
+    var presets = [60, 75, 90, 120];
+    var isPreset = presets.indexOf(minutes) !== -1;
+    presets.forEach(function (m) {
+      var id = "pt-min-" + m;
+      var inp = el("input", { type: "radio", name: "pt-min", id: id, value: String(m) });
+      inp.checked = minutes === m;
+      inp.addEventListener("change", function () { if (inp.checked) setMinutes(m); });
+      fs.appendChild(el("label", { for: id, class: "pt-timeopt" }, [inp, el("span", { text: m + " min" + (m === data.minutes ? " (default)" : "") })]));
+    });
+    var cid = "pt-min-custom";
+    var cin = el("input", { type: "radio", name: "pt-min", id: cid, value: "custom" });
+    cin.checked = !isPreset;
+    var num = el("input", { type: "number", id: "pt-min-num", min: "1", max: "300", step: "1", "aria-label": "Custom time limit in minutes" });
+    if (!isPreset) num.value = String(Math.round(minutes));
+    cin.addEventListener("change", function () { if (cin.checked) { if (!num.value) num.value = String(data.minutes); setMinutes(Number(num.value)); num.focus(); } });
+    num.addEventListener("input", function () {
+      var v = Number(num.value);
+      if (v >= 1 && v <= 300) { cin.checked = true; setMinutes(v); }
+    });
+    fs.appendChild(el("label", { for: cid, class: "pt-timeopt" }, [cin, el("span", { text: "Custom:" }), num, el("span", { text: "min" })]));
+    card.appendChild(fs);
+    var start = el("button", { type: "button", class: "btn pt-startbtn", id: "pt-start-btn", text: "Start mock exam" });
+    start.addEventListener("click", startMock);
+    card.appendChild(start);
+    app.appendChild(card);
+    window.scrollTo(0, 0);
+  }
+  function setMinutes(m) {
+    minutes = m;
+    var f = document.getElementById("pt-time-fact");
+    if (f) f.textContent = fmtDur(minutes);
+  }
+
+  function startMock() {
+    Q = drawMock();
+    submitted = false; results = null; autoSubmitted = false;
+    state = Q.map(function (q) {
+      return q.type === "order"
+        ? { order: q.options.map(function (o) { return o.k; }), touched: false }
+        : { picks: [] };
+    });
+    app.classList.remove("only-missed");
+    render();
+    deadline = Date.now() + minutes * 60 * 1000;
+    var bar = document.querySelector(".pt-bar");
+    var timer = el("span", { class: "pt-timer", id: "pt-timer", role: "timer", "aria-label": "Time remaining" });
+    bar.insertBefore(timer, bar.firstChild);
+    stopTimer();
+    timerId = setInterval(tickTimer, 250);
+    tickTimer();
+    window.scrollTo(0, 0);
+  }
+
+  function chapterBreakdown() {
+    var by = {};
+    Q.forEach(function (q, i) {
+      var b = by[q.ch] || (by[q.ch] = { ch: q.ch, title: q.chTitle, n: 0, right: 0 });
+      b.n += 1; if (results[i]) b.right += 1;
+    });
+    var rows = data.chapters.map(function (c) { return by[c.n]; }).filter(Boolean);
+    var wrap = el("div", { class: "pt-breakdown", id: "pt-breakdown" });
+    wrap.appendChild(el("h3", { text: "Score by chapter" }));
+    var tbl = el("table", { class: "pt-table" });
+    tbl.appendChild(el("thead", {}, [el("tr", {}, [
+      el("th", { text: "Chapter" }), el("th", { text: "Correct" }), el("th", { text: "Percent" }), el("th", { class: "pt-barcell", text: "" })
+    ])]));
+    var tb = el("tbody");
+    rows.forEach(function (b) {
+      var pct = Math.round(b.right * 100 / b.n);
+      var lvl = pct >= 80 ? "good" : pct >= 60 ? "ok" : "low";
+      var fill = el("span", { class: "pt-fill " + lvl });
+      fill.style.width = pct + "%";
+      tb.appendChild(el("tr", { "data-ch": b.ch }, [
+        el("th", { scope: "row", html: "Ch " + b.ch + ' <small>' + escapeHtml(b.title) + "</small>" }),
+        el("td", { text: b.right + " / " + b.n }),
+        el("td", { text: pct + "%" }),
+        el("td", { class: "pt-barcell" }, [el("span", { class: "pt-track" }, [fill])])
+      ]));
+    });
+    tbl.appendChild(tb);
+    wrap.appendChild(el("div", { class: "pt-tablewrap" }, [tbl]));
+    var weak = rows.filter(function (b) { return b.right / b.n < 0.8; })
+      .sort(function (a, b) { return (a.right / a.n) - (b.right / b.n) || a.ch - b.ch; }).slice(0, 3);
+    if (weak.length) {
+      wrap.appendChild(el("p", { class: "pt-weak", text: "Chapters to review first: " + weak.map(function (b) { return "Ch " + b.ch + " (" + b.right + "/" + b.n + ")"; }).join(", ") + "." }));
+    } else {
+      wrap.appendChild(el("p", { class: "pt-weak", text: "Great work: every chapter is at 80% or higher." }));
+    }
+    return wrap;
+  }
+  function escapeHtml(s) { return String(s).replace(/[&<>"]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]; }); }
+
+  window.__pt = {
+    get Q() { return Q; },
+    grade: function () { return results; },
+    mock: MOCK,
+    draw: MOCK ? drawMock : null,
+    pool: MOCK ? data.questions : null,
+    remaining: function () { return MOCK && deadline ? remainingSec() : null; }
+  };
   reset();
 })();
