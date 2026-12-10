@@ -28,8 +28,9 @@
   document.querySelectorAll(".nav a[data-nav]").forEach(function (a) {
     const key = a.getAttribute("data-nav");
     const map = {
-      home: /(?:^|\/)(index\.html)?$/.test(path) && path.indexOf("/review-guides") === -1 && path.indexOf("/downloads") === -1,
+      home: /(?:^|\/)(index\.html)?$/.test(path) && path.indexOf("/review-guides") === -1 && path.indexOf("/downloads") === -1 && path.indexOf("/practice-tests") === -1,
       guides: path.indexOf("/review-guides") !== -1,
+      practice: path.indexOf("/practice-tests") !== -1,
       downloads: path.indexOf("/downloads") !== -1
     };
     if (map[key]) a.setAttribute("aria-current", "page");
