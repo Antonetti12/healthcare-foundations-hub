@@ -710,3 +710,12 @@ code { font-size: 0.92em; }
   .pt-bar .pt-scorelbl { display: none; }
   .pt-bar .pt-timer.done { font-size: 0.85rem; }
 }
+
+/* Image credits page */
+.credits-wrap { overflow-x: auto; }
+table.credits { width: 100%; border-collapse: collapse; background: #fff; font-size: 14px; }
+table.credits th, table.credits td { border: 1px solid var(--line); padding: 8px 10px; text-align: left; vertical-align: top; }
+table.credits th { background: #0d2144; color: #fff; font-weight: 600; }
+table.credits td.num { color: var(--muted); }
+table.credits td.thumb img { width: 120px; max-height: 120px; object-fit: contain; background: #fff; border: 1px solid var(--line); }
+.muted { color: var(--muted); }
