@@ -1,5 +1,7 @@
 # Healthcare Foundations Study Hub
 
+**Live site:** https://antonetti12.github.io/healthcare-foundations-hub/
+
 A self-hosted static site (HTML, CSS, and JavaScript only). No build step.
 
 ## Run locally
