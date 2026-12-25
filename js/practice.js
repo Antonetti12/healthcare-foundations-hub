@@ -51,6 +51,7 @@
     hintPending: "Press \u201cApply / New set\u201d to start a new set with this many questions. Your current answers will be cleared.",
     hintMock: "The time limit is 1.2 minutes (72 seconds) per question: 10 questions = 12 min, 75 = 90 min, 100 = 120 min. You can still change it below.",
     qnum: function (i, n) { return "Question " + i + " of " + n; },
+    maxPreset: function (n) { return "Max \u00b7 " + n + (n === 1 ? " question" : " questions"); },
     mockIntro: function (n) {
       var mid = data.id === "midterm-mock";
       return "Every start draws a new random set of " + n + " questions from the full " + (mid ? "cumulative " : "") + "bank of " + data.questions.length + ", spread across all " + data.chapters.length + (mid ? " Weeks 1\u20135" : " Exam 1") + " chapters. When the timer reaches 0:00 the test is submitted automatically.";
@@ -58,11 +59,12 @@
   };
 
   /* ---------------- Question-count slider (Exam 1 / Midterm practice tests and timed mocks) ---------------- */
-  var COUNT_ON = /^(exam1|midterm)(-mock)?$/.test(data.id || "");
-  var COUNT_MIN = 10;
-  var COUNT_MAX = COUNT_ON ? Math.max(COUNT_MIN, Math.min(100, data.questions.length)) : 100;
+  var WEEKLY = /^week\d+-quiz$/.test(data.id || "");        // weekly quizzes: random draw, slider 10..pool
+  var COUNT_ON = WEEKLY || /^(exam1|midterm)(-mock)?$/.test(data.id || "");
+  var COUNT_MIN = WEEKLY ? Math.min(10, data.questions.length) : 10;
+  var COUNT_MAX = WEEKLY ? Math.max(COUNT_MIN, data.questions.length) : (COUNT_ON ? Math.max(COUNT_MIN, Math.min(100, data.questions.length)) : 100);
   var FULL = MOCK ? [] : data.questions.slice();          // untimed: the complete question set
-  var DEFAULT_N = MOCK ? data.count : (COUNT_ON ? Math.min(FULL.length, COUNT_MAX) : 0);
+  var DEFAULT_N = MOCK ? data.count : (WEEKLY ? Math.max(COUNT_MIN, Math.min(data.count || 15, COUNT_MAX)) : (COUNT_ON ? Math.min(FULL.length, COUNT_MAX) : 0));
   var activeN = DEFAULT_N;                                  // questions in the current set
   var sliderN = DEFAULT_N;                                  // value shown on the slider
   var mockCount = MOCK ? data.count : 0;                    // timed mock: questions drawn on start
@@ -82,10 +84,11 @@
     var range = el("input", { type: "range", id: "pt-count-range", min: String(COUNT_MIN), max: String(COUNT_MAX), step: "1", value: String(sliderN) });
     var scale = el("div", { class: "pt-count-scale", "aria-hidden": "true" }, [el("span", { text: String(COUNT_MIN) }), el("span", { text: String(COUNT_MAX) })]);
     var presets = el("div", { class: "pt-count-presets" });
-    var vals = [10, 25, 50, 75, 100].filter(function (v) { return v >= COUNT_MIN && v <= COUNT_MAX; });
-    if (vals.indexOf(DEFAULT_N) === -1) { vals.push(DEFAULT_N); vals.sort(function (a, b) { return a - b; }); }
+    var vals = (WEEKLY ? [10, 15, 25] : [10, 25, 50, 75, 100]).filter(function (v) { return v >= COUNT_MIN && v <= COUNT_MAX; });
+    if (!WEEKLY && vals.indexOf(DEFAULT_N) === -1) { vals.push(DEFAULT_N); vals.sort(function (a, b) { return a - b; }); }
+    if (WEEKLY && vals.indexOf(COUNT_MAX) === -1) vals.push(COUNT_MAX);
     vals.forEach(function (v) {
-      var b = el("button", { type: "button", class: "pt-count-preset", "data-n": String(v), text: CT.unit(v) });
+      var b = el("button", { type: "button", class: "pt-count-preset", "data-n": String(v), text: WEEKLY && v === COUNT_MAX ? CT.maxPreset(v) : CT.unit(v) });
       b.addEventListener("click", function () { sliderN = v; range.value = String(v); onSliderCommit(mock); });
       presets.appendChild(b);
     });
@@ -273,7 +276,7 @@
     if (q.type === "sata") head.appendChild(el("span", { class: "pt-tag", text: "Select all that apply" }));
     if (q.type === "order") head.appendChild(el("span", { class: "pt-tag", text: "Ordering" }));
     if (q.src === "textbook") head.appendChild(el("span", { class: "pt-tag tb", text: "Textbook NCLEX" }));
-    if ((data.id === "exam1" || MOCK) && q.ch) head.appendChild(el("span", { class: "pt-tag ch", text: "Ch " + q.ch }));
+    if ((data.id === "exam1" || WEEKLY || MOCK) && q.ch) head.appendChild(el("span", { class: "pt-tag ch", text: "Ch " + q.ch }));
     li.appendChild(head);
     li.appendChild(el("p", { class: "pt-stem", text: q.stem }));
     if (q.subs && q.subs.length) {
@@ -429,7 +432,7 @@
     fb.appendChild(el("p", { class: "pt-why", html: "<strong>Rationale:</strong> " + q.why }));
     if (q.note) fb.appendChild(el("p", { class: "pt-note", html: "<strong>Check the book:</strong> " }, [el("span", { text: q.note })]));
     var meta = [];
-    if (q.chTitle && (data.id === "exam1" || MOCK)) meta.push("Chapter " + q.ch + ": " + q.chTitle);
+    if (q.chTitle && (data.id === "exam1" || WEEKLY || MOCK)) meta.push("Chapter " + q.ch + ": " + q.chTitle);
     if (q.topic) meta.push("Review section: " + q.topic);
     if (meta.length) fb.appendChild(el("p", { class: "pt-meta", text: meta.join(" · ") }));
   }
@@ -685,5 +688,6 @@
     pool: MOCK ? data.questions : null,
     remaining: function () { return MOCK && deadline ? remainingSec() : null; }
   };
+  if (WEEKLY && !MOCK) Q = pickSubset(DEFAULT_N, true).map(function (q) { return clone(q); });   // weekly: start with a random draw
   reset();
 })();
